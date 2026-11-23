@@ -1,0 +1,21 @@
+{
+  "1 gateway": {
+    "throughput_rps": 223.3,
+    "p50_ms": 196.1,
+    "p99_ms": 1288.5,
+    "hit_rate": 1.0
+  },
+  "2 gateways": {
+    "throughput_rps": 195.1,
+    "p50_ms": 221.9,
+    "p99_ms": 1468.2,
+    "hit_rate": 1.0
+  },
+  "3 gateways": {
+    "throughput_rps": 236.0,
+    "p50_ms": 192.9,
+    "p99_ms": 1083.0,
+    "hit_rate": 1.0
+  },
+  "machine_cpus": 2
+}

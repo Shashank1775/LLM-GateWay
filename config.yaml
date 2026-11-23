@@ -1,0 +1,58 @@
+# Local cluster: every service runs as its own process on 127.0.0.1.
+# Anything not set here falls back to the defaults in llmgw/config.py.
+
+cache_version: v1
+
+redis:
+  url: redis://127.0.0.1:6390/0
+
+embeddings:
+  # "hashing" needs no download and is what the tests use.
+  # For real semantic matching, install requirements-ml.txt and switch to:
+  #   provider: sentence-transformers
+  #   model: all-MiniLM-L6-v2
+  provider: hashing
+  dim: 512
+
+gateway:
+  api_keys:
+    sk-demo: demo
+    sk-bench: bench
+    sk-alice: alice
+    sk-bob: bob
+  cache:
+    similarity_threshold: 0.9   # pick this from bench/threshold_sweep.py for your embedder
+    ttl_s: 3600
+    write_mode: background
+  ring:
+    virtual_nodes: 128
+    replication_factor: 2
+    read_repair: true
+  rate_limit:
+    mode: redis
+    requests_per_s: 1000
+    burst: 2000
+  coalescing:
+    enabled: true
+    lease_ms: 3000   # renewed by the leader every lease/3 while it works
+
+mock_backend:
+  base_latency_ms: 300
+  per_token_ms: 8
+  jitter_ms: 50
+  answer_tokens: 24
+  max_concurrency: 64
+
+gateways:
+  - {id: gw-1, url: "http://127.0.0.1:8001"}
+  - {id: gw-2, url: "http://127.0.0.1:8002"}
+  - {id: gw-3, url: "http://127.0.0.1:8003"}
+
+cache_nodes:
+  - {id: cache-a, url: "http://127.0.0.1:7001"}
+  - {id: cache-b, url: "http://127.0.0.1:7002"}
+  - {id: cache-c, url: "http://127.0.0.1:7003"}
+
+backends:
+  - {id: primary, url: "http://127.0.0.1:9001", priority: 0}
+  - {id: fallback, url: "http://127.0.0.1:9002", priority: 1}

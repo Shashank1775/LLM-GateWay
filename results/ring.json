@@ -1,0 +1,34 @@
+{
+  "balance": [
+    {
+      "virtual_nodes": 1,
+      "max_over_mean": 2.172,
+      "min_over_mean": 0.247
+    },
+    {
+      "virtual_nodes": 8,
+      "max_over_mean": 1.234,
+      "min_over_mean": 0.771
+    },
+    {
+      "virtual_nodes": 32,
+      "max_over_mean": 1.272,
+      "min_over_mean": 0.852
+    },
+    {
+      "virtual_nodes": 128,
+      "max_over_mean": 1.042,
+      "min_over_mean": 0.922
+    },
+    {
+      "virtual_nodes": 256,
+      "max_over_mean": 1.005,
+      "min_over_mean": 0.997
+    }
+  ],
+  "moved_when_adding_4th_node": {
+    "consistent_hashing": 0.285,
+    "hash_mod_n": 0.753,
+    "ideal": 0.25
+  }
+}

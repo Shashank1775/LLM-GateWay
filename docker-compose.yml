@@ -1,0 +1,54 @@
+# docker compose up --build    ->  NGINX on http://localhost:8080
+# One image runs every Python service; only the command differs.
+
+x-app: &app
+  build:
+    context: .
+    args:
+      WITH_ML: "${WITH_ML:-0}"
+  image: llm-gateway:latest
+  environment:
+    LLMGW_CONFIG: /app/config.docker.yaml
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  cache-a:
+    <<: *app
+    command: ["python", "-m", "llmgw.cache_node", "--id", "cache-a"]
+  cache-b:
+    <<: *app
+    command: ["python", "-m", "llmgw.cache_node", "--id", "cache-b"]
+  cache-c:
+    <<: *app
+    command: ["python", "-m", "llmgw.cache_node", "--id", "cache-c"]
+
+  primary:
+    <<: *app
+    command: ["python", "-m", "llmgw.mock_backend", "--id", "primary"]
+  fallback:
+    <<: *app
+    command: ["python", "-m", "llmgw.mock_backend", "--id", "fallback"]
+
+  gw-1:
+    <<: *app
+    command: ["python", "-m", "llmgw.gateway", "--id", "gw-1"]
+    depends_on: [redis, cache-a, cache-b, cache-c, primary, fallback]
+  gw-2:
+    <<: *app
+    command: ["python", "-m", "llmgw.gateway", "--id", "gw-2"]
+    depends_on: [redis, cache-a, cache-b, cache-c, primary, fallback]
+  gw-3:
+    <<: *app
+    command: ["python", "-m", "llmgw.gateway", "--id", "gw-3"]
+    depends_on: [redis, cache-a, cache-b, cache-c, primary, fallback]
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:80"
+    depends_on: [gw-1, gw-2, gw-3]

@@ -1,0 +1,35 @@
+# Docker Compose cluster: services reach each other by name on port 8000.
+cache_version: v1
+bind_host: 0.0.0.0
+
+redis:
+  url: redis://redis:6379/0
+
+embeddings:
+  # Build with WITH_ML=1 (see README) and switch to the real model:
+  #   provider: sentence-transformers
+  #   model: all-MiniLM-L6-v2
+  provider: hashing
+  dim: 512
+
+gateway:
+  api_keys:
+    sk-demo: demo
+    sk-bench: bench
+  cache:
+    similarity_threshold: 0.9
+  log_dir: /tmp/llmgw-logs
+
+gateways:
+  - {id: gw-1, url: "http://gw-1:8000"}
+  - {id: gw-2, url: "http://gw-2:8000"}
+  - {id: gw-3, url: "http://gw-3:8000"}
+
+cache_nodes:
+  - {id: cache-a, url: "http://cache-a:8000"}
+  - {id: cache-b, url: "http://cache-b:8000"}
+  - {id: cache-c, url: "http://cache-c:8000"}
+
+backends:
+  - {id: primary, url: "http://primary:8000", priority: 0}
+  - {id: fallback, url: "http://fallback:8000", priority: 1}

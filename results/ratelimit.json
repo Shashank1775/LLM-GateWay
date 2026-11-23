@@ -1,0 +1,35 @@
+{
+  "redis token bucket": {
+    "offered": 2000,
+    "admitted": 557,
+    "rejected_429": 1443,
+    "duration_s": 10.17,
+    "admitted_per_s": 54.8,
+    "target_per_s": 50,
+    "overshoot": -0.002,
+    "limiter_p50_ms": 0.455,
+    "limiter_p99_ms": 2.868
+  },
+  "local_sync, 250 ms": {
+    "offered": 2000,
+    "admitted": 909,
+    "rejected_429": 1091,
+    "duration_s": 10.17,
+    "admitted_per_s": 89.4,
+    "target_per_s": 50,
+    "overshoot": 0.628,
+    "limiter_p50_ms": 0.01,
+    "limiter_p99_ms": 0.037
+  },
+  "local_sync, 1 s": {
+    "offered": 2000,
+    "admitted": 1453,
+    "rejected_429": 547,
+    "duration_s": 10.17,
+    "admitted_per_s": 142.9,
+    "target_per_s": 50,
+    "overshoot": 1.603,
+    "limiter_p50_ms": 0.009,
+    "limiter_p99_ms": 0.042
+  }
+}

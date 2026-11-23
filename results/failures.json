@@ -1,0 +1,130 @@
+{
+  "cache node crash (cache-b)": {
+    "before (5-15 s)": {
+      "requests": 306,
+      "errors": 0,
+      "p50_ms": 8.5,
+      "p99_ms": 809.3,
+      "served_from_cache": 0.621,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "during (15-30 s)": {
+      "requests": 486,
+      "errors": 0,
+      "p50_ms": 7.1,
+      "p99_ms": 811.4,
+      "served_from_cache": 0.73,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "after (30-45 s)": {
+      "requests": 427,
+      "errors": 0,
+      "p50_ms": 7.5,
+      "p99_ms": 792.3,
+      "served_from_cache": 0.817,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "total_errors": 0,
+    "read_repairs": 108.0,
+    "ratelimit_fallback_decisions": 0.0
+  },
+  "gateway crash (gw-2)": {
+    "before (5-15 s)": {
+      "requests": 306,
+      "errors": 0,
+      "p50_ms": 8.0,
+      "p99_ms": 3747.4,
+      "served_from_cache": 0.621,
+      "by_fallback_model": 0,
+      "lb_retries": 5
+    },
+    "during (15-30 s)": {
+      "requests": 486,
+      "errors": 0,
+      "p50_ms": 7.0,
+      "p99_ms": 812.8,
+      "served_from_cache": 0.73,
+      "by_fallback_model": 0,
+      "lb_retries": 14
+    },
+    "after (30-45 s)": {
+      "requests": 427,
+      "errors": 0,
+      "p50_ms": 6.7,
+      "p99_ms": 798.5,
+      "served_from_cache": 0.817,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "total_errors": 0,
+    "read_repairs": 0.0,
+    "ratelimit_fallback_decisions": 0.0
+  },
+  "primary model down": {
+    "before (5-15 s)": {
+      "requests": 306,
+      "errors": 0,
+      "p50_ms": 7.8,
+      "p99_ms": 801.8,
+      "served_from_cache": 0.621,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "during (15-30 s)": {
+      "requests": 486,
+      "errors": 0,
+      "p50_ms": 7.0,
+      "p99_ms": 826.6,
+      "served_from_cache": 0.73,
+      "by_fallback_model": 131,
+      "lb_retries": 0
+    },
+    "after (30-45 s)": {
+      "requests": 427,
+      "errors": 0,
+      "p50_ms": 6.5,
+      "p99_ms": 802.9,
+      "served_from_cache": 0.817,
+      "by_fallback_model": 16,
+      "lb_retries": 0
+    },
+    "total_errors": 0,
+    "read_repairs": 0.0,
+    "ratelimit_fallback_decisions": 0.0
+  },
+  "redis crash": {
+    "before (5-15 s)": {
+      "requests": 306,
+      "errors": 0,
+      "p50_ms": 7.8,
+      "p99_ms": 800.1,
+      "served_from_cache": 0.621,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "during (15-30 s)": {
+      "requests": 486,
+      "errors": 0,
+      "p50_ms": 6.1,
+      "p99_ms": 809.5,
+      "served_from_cache": 0.728,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "after (30-45 s)": {
+      "requests": 427,
+      "errors": 0,
+      "p50_ms": 6.1,
+      "p99_ms": 790.9,
+      "served_from_cache": 0.817,
+      "by_fallback_model": 0,
+      "lb_retries": 0
+    },
+    "total_errors": 0,
+    "read_repairs": 0.0,
+    "ratelimit_fallback_decisions": 494.0
+  }
+}

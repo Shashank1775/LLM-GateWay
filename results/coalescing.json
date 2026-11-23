@@ -1,0 +1,25 @@
+{
+  "off": {
+    "requests": 200,
+    "distinct_questions": 10,
+    "model_calls": 200,
+    "p50_ms": 2421.4,
+    "p99_ms": 3592.1,
+    "outcomes": {
+      "miss": 200
+    },
+    "errors": 0
+  },
+  "on": {
+    "requests": 200,
+    "distinct_questions": 10,
+    "model_calls": 10,
+    "p50_ms": 1422.6,
+    "p99_ms": 1847.7,
+    "outcomes": {
+      "coalesced": 190,
+      "miss": 10
+    },
+    "errors": 0
+  }
+}

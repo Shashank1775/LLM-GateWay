@@ -1,0 +1,87 @@
+{
+  "no cache": {
+    "requests": 3000,
+    "ok": 3000,
+    "errors": 0,
+    "status_counts": {
+      "200": 3000
+    },
+    "outcomes": {
+      "uncacheable": 3000
+    },
+    "hit_rate": 0.0,
+    "served_without_model": 0.0,
+    "semantic_hits": 0,
+    "wrong_answers": 0,
+    "wrong_semantic_rate": 0.0,
+    "p50_ms": 706.2631219999957,
+    "p95_ms": 800.3950919999625,
+    "p99_ms": 828.5531361601255,
+    "latency_by_outcome_p50_ms": {
+      "uncacheable": 706.3
+    },
+    "lb_retries": 0,
+    "throughput_rps": 67.24059279944927,
+    "backend_calls": 3000
+  },
+  "exact only": {
+    "requests": 3000,
+    "ok": 3000,
+    "errors": 0,
+    "status_counts": {
+      "200": 3000
+    },
+    "outcomes": {
+      "coalesced": 74,
+      "hit-exact": 2192,
+      "miss": 734
+    },
+    "hit_rate": 0.7306666666666667,
+    "served_without_model": 0.7553333333333333,
+    "semantic_hits": 0,
+    "wrong_answers": 0,
+    "wrong_semantic_rate": 0.0,
+    "p50_ms": 44.429123999861986,
+    "p95_ms": 834.6491909999031,
+    "p99_ms": 970.3874349799498,
+    "latency_by_outcome_p50_ms": {
+      "miss": 763.6,
+      "hit-exact": 28.5,
+      "coalesced": 499.0
+    },
+    "lb_retries": 0,
+    "throughput_rps": 200.01551587028348,
+    "backend_calls": 734
+  },
+  "exact + semantic": {
+    "requests": 3000,
+    "ok": 3000,
+    "errors": 0,
+    "status_counts": {
+      "200": 3000
+    },
+    "outcomes": {
+      "coalesced": 65,
+      "hit-exact": 2024,
+      "hit-semantic": 271,
+      "miss": 640
+    },
+    "hit_rate": 0.765,
+    "served_without_model": 0.7866666666666666,
+    "semantic_hits": 271,
+    "wrong_answers": 0,
+    "wrong_semantic_rate": 0.0,
+    "p50_ms": 64.51502850006818,
+    "p95_ms": 862.6265915001,
+    "p99_ms": 1023.9766847201007,
+    "latency_by_outcome_p50_ms": {
+      "miss": 784.0,
+      "hit-exact": 51.8,
+      "hit-semantic": 51.3,
+      "coalesced": 537.6
+    },
+    "lb_retries": 0,
+    "throughput_rps": 198.12583661321526,
+    "backend_calls": 640
+  }
+}
