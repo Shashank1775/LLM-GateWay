@@ -2,6 +2,7 @@
 
     python -m bench.experiments                 # everything (~8 minutes)
     python -m bench.experiments cache failures  # just some
+    python -m bench.experiments edge            # the Go edge proxy (needs bin/edge; built if missing)
     python -m bench.experiments report          # rebuild results.md from saved JSON
 
 Each experiment starts a fresh local cluster with its own settings, drives
@@ -19,6 +20,7 @@ import time
 from pathlib import Path
 
 import httpx
+import redis
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +46,9 @@ BENCH = {
     },
     "mock_backend": {"base_latency_ms": 400, "per_token_ms": 8, "jitter_ms": 100, "answer_tokens": 24,
                      "max_concurrency": 64},
+    # Off for every experiment except exp_edge, so the earlier experiments run
+    # exactly as they did when their results were published.
+    "edge": {"enabled": False},
 }
 
 
@@ -90,6 +95,25 @@ def gateway_logs(c: Cluster) -> list[dict]:
     for f in Path(c.gw_log_dir).glob("*.jsonl"):
         out += [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
     return out
+
+
+def edge_counter(c: Cluster, metric: str) -> float:
+    text = httpx.get(f"{c.edge_url()}/edge/metrics", timeout=2).text
+    return sum(float(line.split()[-1]) for line in text.splitlines()
+               if line.startswith(metric) and line[len(metric)] in " {")
+
+
+def redis_commands(c: Cluster) -> dict[str, int]:
+    """Calls per Redis command so far (INFO commandstats), minus INFO itself."""
+    from urllib.parse import urlparse
+    port = urlparse(c.cfg["redis"]["url"]).port
+    stats = redis.Redis(port=port).info("commandstats")
+    return {k.removeprefix("cmdstat_"): v["calls"] for k, v in stats.items() if k != "cmdstat_info"}
+
+
+def diff_counts(before: dict, after: dict) -> dict:
+    out = {k: after[k] - before.get(k, 0) for k in after}
+    return {k: v for k, v in sorted(out.items()) if v}
 
 
 def set_backend(c: Cluster, backend: str, failure_rate: float) -> None:
@@ -249,6 +273,90 @@ def exp_scaling() -> dict:
     return save("scaling", out)
 
 
+def exp_edge() -> dict:
+    """The Go edge: burst routing (hash vs round robin), a gateway crash, and added latency."""
+    out: dict = {}
+
+    # 1. Burst: exp_coalescing's 200 requests, all through the edge.
+    items = [{"q": f"Brand-new question {i // 20} about consensus protocols", "intent": None} for i in range(200)]
+    random.Random(3).shuffle(items)
+    burst = {}
+    for policy in ("hash", "round_robin"):
+        with cluster_with(f"edge-burst-{policy}", {"edge": {"enabled": True, "policy": policy}}) as c:
+            idle0 = redis_commands(c)
+            time.sleep(2.0)
+            idle = sum(diff_counts(idle0, redis_commands(c)).values())  # background traffic, for scale
+            before = redis_commands(c)
+            t0 = time.monotonic()
+            recs = asyncio.run(loadgen.run([c.edge_url()], items, concurrency=200))
+            wall = time.monotonic() - t0
+            time.sleep(1.0)  # let leaders finish publishing results and releasing leases
+            cmds = diff_counts(before, redis_commands(c))
+            s = loadgen.summarize(recs, wall)
+            per_gw: dict[str, set] = {}
+            for r in recs:
+                per_gw.setdefault(r["q"], set()).add(r.get("gateway"))
+            burst[policy] = {
+                "requests": 200, "distinct_questions": 10,
+                "model_calls": sum(backend_calls(c).values()),
+                "redis_commands": sum(cmds.values()), "redis_by_command": cmds,
+                "redis_idle_commands_per_2s": idle,
+                "gateways_per_question_mean": round(sum(map(len, per_gw.values())) / len(per_gw), 2),
+                "p50_ms": round(s["p50_ms"], 1), "p99_ms": round(s["p99_ms"], 1),
+                "coalesced_p50_ms": s["latency_by_outcome_p50_ms"].get("coalesced"),
+                "outcomes": s["outcomes"], "errors": s["errors"],
+            }
+        b = burst[policy]
+        print(f"  burst/{policy}: {b['model_calls']} model calls, {b['redis_commands']} redis commands, "
+              f"p50 {b['p50_ms']:.0f} ms, p99 {b['p99_ms']:.0f} ms, errors {b['errors']}")
+    out["burst"] = burst
+
+    # 2. Gateway crash, with the edge as the only client entry point.
+    work = make_workload(1350, seed=11)  # 30 req/s x 45 s
+    with cluster_with("edge-crash", {"edge": {"enabled": True}}) as c:
+        events = [(15.0, lambda: c.kill("gw-2")), (30.0, lambda: c.start("gw-2"))]
+        recs = asyncio.run(loadgen.run([c.edge_url()], work, rate=30, events=events))
+        crash = {
+            "before (5-15 s)": phase_stats(recs, 5, 15),
+            "during (15-30 s)": phase_stats(recs, 15, 30),
+            "after (30-45 s)": phase_stats(recs, 30, 60),
+            "total_errors": sum(r.get("status") != 200 for r in recs),
+            "edge_retries": edge_counter(c, "edge_retries_total"),
+            "edge_upstream_errors": edge_counter(c, "edge_upstream_errors_total"),
+            "edge_midstream_errors": edge_counter(c, "edge_midstream_errors_total"),
+            "answered_by_gw2_during": sum(r.get("gateway") == "gw-2" for r in recs if 16 <= r["t"] < 30),
+        }
+    out["gateway_crash"] = crash
+    print(f"  crash: errors={crash['total_errors']} edge retries={crash['edge_retries']:.0f} "
+          f"p99 during={crash['during (15-30 s)']['p99_ms']} ms")
+
+    # 3. Overhead: exact hits only, so the gateway's work is small and the extra hop shows.
+    distinct = [{"q": f"How do I {t} in Python?", "intent": None} for t in
+                ["reverse a list", "sort a list", "read a file", "parse JSON", "merge dicts", "make a thread"]]
+    hits = (distinct * 334)[:2000]
+    with cluster_with("edge-overhead", {"edge": {"enabled": True}}) as c:
+        asyncio.run(loadgen.run(c.gateway_urls(), distinct, concurrency=6))  # fill the cache
+        time.sleep(0.5)
+        overhead = {}
+        # Short warm-up for each path first (connection pools, embedding LRU), then
+        # measure direct and edge twice each, interleaved, so drift hits both equally.
+        for urls in (c.gateway_urls(), [c.edge_url()]):
+            asyncio.run(loadgen.run(urls, hits[:200], concurrency=8))
+        runs: dict[str, list[dict]] = {"direct": [], "edge": []}
+        for _ in range(2):
+            for label, urls in (("direct", c.gateway_urls()), ("edge", [c.edge_url()])):
+                runs[label] += asyncio.run(loadgen.run(urls, hits, concurrency=8))
+        for label, recs in runs.items():
+            s = loadgen.summarize(recs)
+            overhead[label] = {"requests": len(recs), "p50_ms": round(s["p50_ms"], 2), "p99_ms": round(s["p99_ms"], 2),
+                               "hit_rate": round(s["hit_rate"], 3), "errors": s["errors"]}
+        overhead["added_p50_ms"] = round(overhead["edge"]["p50_ms"] - overhead["direct"]["p50_ms"], 2)
+        overhead["added_p99_ms"] = round(overhead["edge"]["p99_ms"] - overhead["direct"]["p99_ms"], 2)
+    out["overhead"] = overhead
+    print(f"  overhead: +{overhead['added_p50_ms']} ms p50, +{overhead['added_p99_ms']} ms p99")
+    return save("edge", out)
+
+
 # ---- report -----------------------------------------------------------------------
 def report() -> str:
     def load(name):
@@ -315,13 +423,32 @@ def report() -> str:
         m = r["moved_when_adding_4th_node"]
         lines += ["", f"Adding a 4th cache node moves **{m['consistent_hashing']:.1%}** of namespaces with the ring "
                       f"(ideal 25%) vs **{m['hash_mod_n']:.1%}** with `hash % N`.", ""]
+    if (r := load("edge")):
+        lines += ["## Go edge proxy", "", "### Burst through the edge (200 simultaneous requests: 10 new questions x 20 copies)", "",
+                  "| edge policy | model calls | Redis commands | gateways per question | p50 | p99 | coalesced p50 | errors |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for k, s in r["burst"].items():
+            cp = f"{s['coalesced_p50_ms']:.0f} ms" if s.get("coalesced_p50_ms") is not None else "-"
+            lines.append(f"| {k} | {s['model_calls']} | {s['redis_commands']} | {s['gateways_per_question_mean']} | "
+                         f"{s['p50_ms']:.0f} ms | {s['p99_ms']:.0f} ms | {cp} | {s['errors']} |")
+        g = r["gateway_crash"]
+        b, d, a = g["before (5-15 s)"], g["during (15-30 s)"], g["after (30-45 s)"]
+        lines += ["", "### Gateway crash through the edge (30 req/s; gw-2 SIGKILLed at 15 s, restarted at 30 s)", "",
+                  "| client errors | edge retries | p99 before | p99 during | p99 after |", "|---|---|---|---|---|",
+                  f"| {g['total_errors']} | {int(g['edge_retries'])} | {b['p99_ms']:.0f} ms | {d['p99_ms']:.0f} ms | {a['p99_ms']:.0f} ms |"]
+        o = r["overhead"]
+        lines += ["", f"### Added latency ({o['direct']['requests']} exact-hit requests per path, concurrency 8)", "",
+                  "| path | p50 | p99 |", "|---|---|---|",
+                  f"| straight to gateways | {o['direct']['p50_ms']:.2f} ms | {o['direct']['p99_ms']:.2f} ms |",
+                  f"| through the edge | {o['edge']['p50_ms']:.2f} ms | {o['edge']['p99_ms']:.2f} ms |",
+                  f"| added by the edge | {o['added_p50_ms']:+.2f} ms | {o['added_p99_ms']:+.2f} ms |", ""]
     text = "\n".join(lines)
     (RESULTS / "results.md").write_text(text)
     return text
 
 
 EXPERIMENTS = {"ring": exp_ring, "cache": exp_cache, "coalescing": exp_coalescing, "failures": exp_failures,
-               "ratelimit": exp_ratelimit, "scaling": exp_scaling}
+               "ratelimit": exp_ratelimit, "scaling": exp_scaling, "edge": exp_edge}
 
 
 def main() -> None:

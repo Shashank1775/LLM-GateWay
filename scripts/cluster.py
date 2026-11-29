@@ -6,6 +6,10 @@
     python scripts/cluster.py start cache-b
     python scripts/cluster.py down
 
+If `edge.enabled` is set in the config, `up` also starts the Go edge proxy
+(bin/edge) once the gateways are healthy; send traffic to edge_url() then. A
+missing bin/edge is built first via scripts/build_native.py.
+
 Each service is its own OS process with its own port. A killed node really
 disappears: open connections break and its memory is gone, the same failures
 the system has to survive in production.
@@ -27,6 +31,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from llmgw import config as C  # noqa: E402
+from scripts import build_native  # noqa: E402
 
 
 def _pid_alive(pid: int) -> bool:
@@ -53,6 +58,22 @@ class Cluster:
         self.state_file = self.workdir / "state.json"
         self.state: dict[str, int] = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
         self.procs: dict[str, subprocess.Popen] = {}
+        # How many gateways `up` started. Kept in its own file (state.json maps
+        # names to pids) so a later `start edge` from another shell still gives
+        # the edge the same gateway list.
+        self.topology_file = self.workdir / "topology.json"
+
+    def gateway_count(self) -> int:
+        total = len(self.cfg["gateways"])
+        if self.topology_file.exists():
+            return min(total, int(json.loads(self.topology_file.read_text()).get("gateways", total)))
+        return total
+
+    def edge_enabled(self) -> bool:
+        return bool(self.cfg["edge"]["enabled"])
+
+    def edge_url(self) -> str:
+        return "http://" + self.cfg["edge"]["listen"]
 
     # ---- process table -------------------------------------------------------
     def specs(self) -> dict[str, tuple[list[str], str]]:
@@ -68,6 +89,21 @@ class Cluster:
             out[n["id"]] = ([py, "-m", "llmgw.mock_backend", "--config", cp, "--id", n["id"]], n["url"] + "/health")
         for n in self.cfg["gateways"]:
             out[n["id"]] = ([py, "-m", "llmgw.gateway", "--config", cp, "--id", n["id"]], n["url"] + "/health")
+        if self.edge_enabled():
+            e = self.cfg["edge"]
+            # Only the gateways that were actually started: listing a gateway
+            # that never runs would cost a refused connection before it's marked down.
+            gws = self.cfg["gateways"][: self.gateway_count()]
+            out["edge"] = ([str(build_native.EDGE_BIN),
+                            "-listen", e["listen"],
+                            "-gateways", ",".join(f"{g['id']}={g['url']}" for g in gws),
+                            "-policy", str(e["policy"]),
+                            "-retries", str(e["retries"]),
+                            "-vnodes", str(e.get("vnodes", 64)),
+                            "-health-interval", f"{int(e['health_interval_ms'])}ms",
+                            "-fail-after", str(e["fail_after"]),
+                            "-rise-after", str(e["rise_after"])],
+                           self.edge_url() + "/edge/health")
         return out
 
     def _save(self) -> None:
@@ -84,6 +120,11 @@ class Cluster:
     def start(self, name: str, wait: bool = True) -> None:
         if self.alive(name):
             return
+        if name == "edge" and not build_native.EDGE_BIN.exists():
+            try:
+                build_native.build_edge()
+            except build_native.NativeBuildError as e:
+                raise SystemExit(str(e))
         cmd, health = self.specs()[name]
         log = open(self.logs / f"{name}.log", "a")
         env = {**os.environ, "PYTHONPATH": str(ROOT)}
@@ -135,6 +176,7 @@ class Cluster:
 
     def up(self, gateways: int | None = None) -> None:
         self.down()
+        self.topology_file.write_text(json.dumps({"gateways": gateways or len(self.cfg["gateways"])}))
         self.start("redis")
         for n in self.cfg["cache_nodes"]:
             self.start(n["id"], wait=False)
@@ -146,6 +188,8 @@ class Cluster:
             self.start(n["id"], wait=False)
         for n in self.cfg["gateways"][: gateways or len(self.cfg["gateways"])]:
             self.wait_healthy(n["id"])
+        if self.edge_enabled():
+            self.start("edge")  # last: every gateway it will route to is already healthy
         time.sleep(0.5)  # let gateways finish their first health-check round
 
     def down(self) -> None:
@@ -171,6 +215,8 @@ def main() -> None:
     if args.command == "up":
         c.up(args.gateways)
         print("cluster up. gateways:", ", ".join(c.gateway_urls(args.gateways)))
+        if c.edge_enabled():
+            print("edge (send traffic here):", c.edge_url())
     elif args.command == "down":
         c.down()
         print("cluster down")

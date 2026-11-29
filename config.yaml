@@ -43,6 +43,18 @@ mock_backend:
   answer_tokens: 24
   max_concurrency: 64
 
+# Go edge proxy (bin/edge, built by scripts/build_native.py). Clients send
+# everything to http://127.0.0.1:8000; the edge sends every copy of a question
+# to the same gateway, so bursts are merged in that gateway's memory.
+edge:
+  enabled: true
+  listen: 127.0.0.1:8000
+  policy: hash          # hash | round_robin | least_conn
+  retries: 2
+  health_interval_ms: 500
+  fail_after: 2
+  rise_after: 2
+
 gateways:
   - {id: gw-1, url: "http://127.0.0.1:8001"}
   - {id: gw-2, url: "http://127.0.0.1:8002"}

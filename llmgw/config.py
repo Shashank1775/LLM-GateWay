@@ -65,6 +65,19 @@ DEFAULTS: dict = {
         "log_dir": ".cluster/logs",
     },
     "cache_node": {"max_entries": 200_000, "sweep_interval_s": 30},
+    # The Go edge proxy (edge/, built to bin/edge): one front-door address that
+    # sends every copy of a question to the same gateway. Off unless the config
+    # turns it on, so anything that doesn't ask for it runs exactly as before.
+    "edge": {
+        "enabled": False,
+        "listen": "127.0.0.1:8000",
+        "policy": "hash",            # hash | round_robin | least_conn
+        "retries": 2,                # extra gateways to try when one gives no response
+        "vnodes": 64,
+        "health_interval_ms": 500,
+        "fail_after": 2,
+        "rise_after": 2,
+    },
     "mock_backend": {
         "base_latency_ms": 300,
         "per_token_ms": 8,
