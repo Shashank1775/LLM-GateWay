@@ -13,8 +13,7 @@ Two optional native pieces sit around it:
 - **`native/walstore/` (C++17, pybind11):** a write-ahead log and snapshots,
   so a crashed cache node restarts with its entries instead of empty.
 
-How it all works and why: [DESIGN.md](DESIGN.md). Measured numbers:
-[results/results.md](results/results.md).
+Measured numbers: [results/results.md](results/results.md).
 
 ## Requirements
 

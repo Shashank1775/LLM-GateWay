@@ -1,7 +1,7 @@
 package main
 
 // Consistent-hash ring over the gateways: the same idea the gateways use to
-// place namespaces on cache nodes (DESIGN.md section 6), here used to place
+// place namespaces on cache nodes (llmgw/gateway/ring.py), here used to place
 // questions on gateways.
 //
 // The ring always contains every configured gateway; health doesn't rebuild
