@@ -64,7 +64,20 @@ DEFAULTS: dict = {
         },
         "log_dir": ".cluster/logs",
     },
-    "cache_node": {"max_entries": 200_000, "sweep_interval_s": 30},
+    "cache_node": {
+        "max_entries": 200_000,
+        "sweep_interval_s": 30,
+        # Write-ahead log + snapshots (C++, native/walstore) so a restarted node
+        # comes back with its entries instead of empty. Needs
+        # `python scripts/build_native.py walstore`. Files: <dir>/<node id>/.
+        "durability": {
+            "enabled": False,
+            "dir": ".cluster/data",
+            "sync": "interval",       # always | interval | none (only matters for power loss)
+            "sync_interval_ms": 10,
+            "checkpoint_mb": 64,      # snapshot + fresh log once the log passes this
+        },
+    },
     # The Go edge proxy (edge/, built to bin/edge): one front-door address that
     # sends every copy of a question to the same gateway. Off unless the config
     # turns it on, so anything that doesn't ask for it runs exactly as before.

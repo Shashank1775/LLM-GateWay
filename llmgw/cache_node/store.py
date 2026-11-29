@@ -12,6 +12,9 @@ candidates), and it keeps each search small.
 The node is single-threaded on purpose: one event loop, every operation a short
 synchronous call, so no locks are needed. To scale you add nodes (the ring
 spreads namespaces across them), not threads.
+
+Durability is optional: if `journal` is set (see durable.py), every successful
+put is also appended to a write-ahead log so a restarted node gets it back.
 """
 from __future__ import annotations
 
@@ -100,6 +103,7 @@ class Store:
         self.vectors: dict[str, VectorIndex] = {}
         self.lru: OrderedDict[int, None] = OrderedDict()
         self._next_id = 1
+        self.journal = None  # durable.Journal when cache_node.durability is enabled
         self.stats = {"lookups": 0, "exact_hits": 0, "semantic_hits": 0, "misses": 0,
                       "puts": 0, "evictions": 0, "expired": 0, "guard_rejects": 0}
 
@@ -113,7 +117,8 @@ class Store:
         self.lru.clear()
 
     def put(self, namespace: str, exact_key: str, query: str, vector: np.ndarray | None,
-            response: dict, ttl_s: float, guard: str = "") -> int:
+            response: dict, ttl_s: float, guard: str = "", expires_at: float | None = None) -> int:
+        """expires_at overrides ttl_s; a WAL replay uses it to restore the original expiry."""
         old = self.exact.get(namespace, {}).get(exact_key)
         if old is not None:  # same question again: replace the old answer
             self._delete(old)
@@ -127,13 +132,16 @@ class Store:
                 idx.add(eid, vector)
             else:  # shouldn't happen: the embedder is part of the namespace
                 vector = None
-        self.entries[eid] = Entry(eid, namespace, exact_key, query, vector, response, self.clock() + ttl_s, guard)
+        expiry = expires_at if expires_at is not None else self.clock() + ttl_s
+        entry = self.entries[eid] = Entry(eid, namespace, exact_key, query, vector, response, expiry, guard)
         self.exact.setdefault(namespace, {})[exact_key] = eid
         self.lru[eid] = None
         self.stats["puts"] += 1
         while len(self.entries) > self.max_entries:
             self._delete(next(iter(self.lru)))
             self.stats["evictions"] += 1
+        if self.journal is not None:
+            self.journal.log_put(entry)
         return eid
 
     def lookup(self, namespace: str, exact_key: str | None, vector: np.ndarray | None,

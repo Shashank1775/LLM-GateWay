@@ -57,3 +57,21 @@ On 2 CPUs every process (gateways, cache nodes, Redis, the load generator) share
 | 256 | 1.00x | 1.00x |
 
 Adding a 4th cache node moves **28.5%** of namespaces with the ring (ideal 25%) vs **75.3%** with `hash % N`.
+
+## C++ write-ahead log (cache-node durability)
+
+### Append cost (~2,633-byte records, the size of a real entry)
+
+| sync mode | appends per s | p50 | p99 | fsyncs |
+|---|---|---|---|---|
+| none | 115,285 | 8.7 us | 12.5 us | 0 of 20,000 appends |
+| interval | 89,538 | 8.8 us | 12.8 us | 13 of 20,000 appends |
+| always | 341 | 2998.9 us | 3998.5 us | 2,000 of 2,000 appends |
+
+### Recovery time and checkpoint pause
+
+| entries | log size | C++ read + verify | Python rebuild | total | checkpoint pause |
+|---|---|---|---|---|---|
+| 10,000 | 25.2 MB | 69 ms | 81 ms | 150 ms | 114 ms |
+| 50,000 | 125.9 MB | 333 ms | 536 ms | 869 ms | 548 ms |
+| 100,000 | 251.9 MB | 676 ms | 1213 ms | 1888 ms | 1075 ms |

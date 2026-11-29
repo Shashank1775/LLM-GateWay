@@ -3,6 +3,8 @@
     python -m bench.experiments                 # everything (~8 minutes)
     python -m bench.experiments cache failures  # just some
     python -m bench.experiments edge            # the Go edge proxy (needs bin/edge; built if missing)
+    python -m bench.experiments wal             # C++ WAL: append and recovery speed (no cluster needed)
+    python -m bench.experiments wal_drill       # cache-node crash with and without the WAL (bench/timeline.py)
     python -m bench.experiments report          # rebuild results.md from saved JSON
 
 Each experiment starts a fresh local cluster with its own settings, drives
@@ -63,6 +65,8 @@ class cluster_with:
         shutil.rmtree(workdir, ignore_errors=True)
         workdir.mkdir(parents=True)
         cfg["gateway"]["log_dir"] = str(workdir / "gw")
+        # Each experiment gets its own (fresh) WAL directory when durability is on.
+        cfg.setdefault("cache_node", {}).setdefault("durability", {})["dir"] = str(workdir / "data")
         path = workdir / "config.yaml"
         path.write_text(yaml.safe_dump(cfg))
         self.c = Cluster(str(path), workdir=workdir)
@@ -357,6 +361,94 @@ def exp_edge() -> dict:
     return save("edge", out)
 
 
+def _synthetic_entries(n: int, dim: int = 512, namespaces: int = 1000, seed: int = 0):
+    """Entries shaped like real ones: a 512-d unit vector plus an OpenAI-style answer (~2.5 KB encoded)."""
+    import numpy as np
+
+    from llmgw.cache_node.store import Entry
+    rng = np.random.default_rng(seed)
+    vecs = rng.standard_normal((n, dim), dtype=np.float32)
+    vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+    words = "the quick answer explains consensus replication leases and quorum reads in a few sentences".split()
+    out = []
+    for i in range(n):
+        q = f"synthetic question {i} about distributed caches"
+        answer = f"Answer to: {q} || " + " ".join(words[(i + j) % len(words)] for j in range(24))
+        resp = {"id": f"chatcmpl-{i:08x}", "object": "chat.completion", "model": "mock-model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36}}
+        out.append(Entry(i + 1, f"ns{i % namespaces:04d}", f"k{i:012x}", q, vecs[i], resp, time.time() + 3600, ""))
+    return out
+
+
+def exp_wal() -> dict:
+    """The C++ WAL on its own: append cost per sync mode, and recovery time vs size."""
+    import tempfile
+
+    from llmgw.cache_node.durable import Journal, encode
+    from llmgw.cache_node.store import Store
+    from llmgw.native import walstore
+
+    out: dict = {"machine": sys.platform}
+    entries = _synthetic_entries(100_000)
+    records = [encode(e) for e in entries]
+    out["record_bytes_mean"] = round(sum(map(len, records)) / len(records))
+
+    # 1. Append throughput and latency per sync mode.
+    appends = {}
+    for mode, n in (("none", 20_000), ("interval", 20_000), ("always", 2_000)):
+        with tempfile.TemporaryDirectory() as d:
+            w = walstore.Wal(d, sync=mode, sync_interval_ms=10)
+            w.recover()
+            lat = []
+            t0 = time.perf_counter()
+            for rec in records[:n]:
+                t = time.perf_counter_ns()
+                w.append(rec)
+                lat.append((time.perf_counter_ns() - t) / 1000)
+            wall = time.perf_counter() - t0
+            st = w.stats()
+            w.close()
+        appends[mode] = {"appends": n, "appends_per_s": round(n / wall), "p50_us": round(loadgen.pct(lat, 50), 1),
+                         "p99_us": round(loadgen.pct(lat, 99), 1), "fsyncs": st["syncs"]}
+        print(f"  wal append/{mode}: {appends[mode]['appends_per_s']:,}/s, p99 {appends[mode]['p99_us']} us, "
+              f"{st['syncs']} fsyncs")
+    out["append"] = appends
+
+    # 2. Recovery: native read+verify vs Python rebuild (decode + dict + FAISS insert).
+    #    Also the checkpoint pause at that size, since it blocks the node's event loop.
+    recovery = {}
+    for n in (10_000, 50_000, 100_000):
+        with tempfile.TemporaryDirectory() as d:
+            w = walstore.Wal(d, sync="none")
+            w.recover()
+            for rec in records[:n]:
+                w.append(rec)
+            w.close()
+            log_mb = sum(f.stat().st_size for f in Path(d).iterdir()) / 2**20
+            store = Store(max_entries=200_000)
+            j = Journal(d, sync="none", checkpoint_mb=10_000)
+            info = j.recover(store)
+            j.checkpoint()
+            ck = j.last_checkpoint
+            j.wal.close()
+        recovery[str(n)] = {"entries": info["entries"], "log_mb": round(log_mb, 1),
+                            "cpp_recover_ms": info["wal_recover_ms"], "python_rebuild_ms": info["rebuild_ms"],
+                            "total_ms": info["recovery_ms"], "checkpoint_pause_ms": ck["total_ms"],
+                            "checkpoint_encode_ms": ck["encode_ms"], "checkpoint_write_ms": ck["write_ms"]}
+        r = recovery[str(n)]
+        print(f"  wal recovery/{n}: C++ {r['cpp_recover_ms']} ms + Python {r['python_rebuild_ms']} ms; "
+              f"checkpoint pause {r['checkpoint_pause_ms']} ms")
+    out["recovery"] = recovery
+    return save("wal", out)
+
+
+def exp_wal_drill() -> dict:
+    """bench/timeline.py: cache-b SIGKILLed at 15 s, restarted at 30 s, durability off vs on."""
+    from . import timeline
+    return timeline.main()
+
+
 # ---- report -----------------------------------------------------------------------
 def report() -> str:
     def load(name):
@@ -442,13 +534,39 @@ def report() -> str:
                   f"| straight to gateways | {o['direct']['p50_ms']:.2f} ms | {o['direct']['p99_ms']:.2f} ms |",
                   f"| through the edge | {o['edge']['p50_ms']:.2f} ms | {o['edge']['p99_ms']:.2f} ms |",
                   f"| added by the edge | {o['added_p50_ms']:+.2f} ms | {o['added_p99_ms']:+.2f} ms |", ""]
+    if (r := load("wal")):
+        lines += ["## C++ write-ahead log (cache-node durability)", "",
+                  f"### Append cost (~{r['record_bytes_mean']:,}-byte records, the size of a real entry)", "",
+                  "| sync mode | appends per s | p50 | p99 | fsyncs |", "|---|---|---|---|---|"]
+        for k, s in r["append"].items():
+            lines.append(f"| {k} | {s['appends_per_s']:,} | {s['p50_us']} us | {s['p99_us']} us | {s['fsyncs']:,} of {s['appends']:,} appends |")
+        lines += ["", "### Recovery time and checkpoint pause", "",
+                  "| entries | log size | C++ read + verify | Python rebuild | total | checkpoint pause |",
+                  "|---|---|---|---|---|---|"]
+        for k, s in r["recovery"].items():
+            lines.append(f"| {int(k):,} | {s['log_mb']} MB | {s['cpp_recover_ms']:.0f} ms | {s['python_rebuild_ms']:.0f} ms | "
+                         f"{s['total_ms']:.0f} ms | {s['checkpoint_pause_ms']:.0f} ms |")
+        lines.append("")
+    if (p := RESULTS / "timeline_cache_crash_wal.json").exists():
+        t = json.loads(p.read_text())
+        lines += ["### Cache-node crash with and without the WAL (cache-b SIGKILLed at 15 s, restarted at 30 s)", "",
+                  "| durability | cache-b back with | read repairs after restart | served from cache 30-45 s | p99 30-45 s | client errors |",
+                  "|---|---|---|---|---|---|"]
+        for k, s in t.items():
+            a = s["after (30-45 s)"]
+            rec = s.get("cache_b_recovery") or {}
+            back = f"{s['cache_b_entries_at_restart']} entries" + (f" ({rec['recovery_ms']:.0f} ms replay)" if rec else "")
+            lines.append(f"| {k.split()[-1]} | {back} | {s['read_repairs_after_restart']:.0f} | {a['served_from_cache']:.1%} | "
+                         f"{a['p99_ms']:.0f} ms | {s['total_errors']} |")
+        lines.append("")
     text = "\n".join(lines)
     (RESULTS / "results.md").write_text(text)
     return text
 
 
 EXPERIMENTS = {"ring": exp_ring, "cache": exp_cache, "coalescing": exp_coalescing, "failures": exp_failures,
-               "ratelimit": exp_ratelimit, "scaling": exp_scaling, "edge": exp_edge}
+               "ratelimit": exp_ratelimit, "scaling": exp_scaling, "edge": exp_edge,
+               "wal": exp_wal, "wal_drill": exp_wal_drill}
 
 
 def main() -> None:

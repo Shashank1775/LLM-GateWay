@@ -8,7 +8,8 @@
 
 If `edge.enabled` is set in the config, `up` also starts the Go edge proxy
 (bin/edge) once the gateways are healthy; send traffic to edge_url() then. A
-missing bin/edge is built first via scripts/build_native.py.
+missing bin/edge (or, with cache_node.durability on, a missing C++ WAL
+extension) is built first via scripts/build_native.py.
 
 Each service is its own OS process with its own port. A killed node really
 disappears: open connections break and its memory is gone, the same failures
@@ -120,11 +121,14 @@ class Cluster:
     def start(self, name: str, wait: bool = True) -> None:
         if self.alive(name):
             return
-        if name == "edge" and not build_native.EDGE_BIN.exists():
-            try:
+        try:
+            if name == "edge" and not build_native.EDGE_BIN.exists():
                 build_native.build_edge()
-            except build_native.NativeBuildError as e:
-                raise SystemExit(str(e))
+            if (name in {n["id"] for n in self.cfg["cache_nodes"]}
+                    and self.cfg["cache_node"]["durability"]["enabled"] and build_native.walstore_path() is None):
+                build_native.build_walstore()
+        except build_native.NativeBuildError as e:
+            raise SystemExit(str(e))
         cmd, health = self.specs()[name]
         log = open(self.logs / f"{name}.log", "a")
         env = {**os.environ, "PYTHONPATH": str(ROOT)}

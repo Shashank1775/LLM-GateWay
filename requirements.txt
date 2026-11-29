@@ -6,3 +6,5 @@ numpy>=1.26
 faiss-cpu>=1.8
 redis>=5
 prometheus-client>=0.20
+pybind11>=2.12
+setuptools>=68   # builds the C++ extension (no longer bundled with Python 3.12+ venvs)

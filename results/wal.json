@@ -1,0 +1,59 @@
+{
+  "machine": "darwin",
+  "record_bytes_mean": 2633,
+  "append": {
+    "none": {
+      "appends": 20000,
+      "appends_per_s": 115285,
+      "p50_us": 8.7,
+      "p99_us": 12.5,
+      "fsyncs": 0
+    },
+    "interval": {
+      "appends": 20000,
+      "appends_per_s": 89538,
+      "p50_us": 8.8,
+      "p99_us": 12.8,
+      "fsyncs": 13
+    },
+    "always": {
+      "appends": 2000,
+      "appends_per_s": 341,
+      "p50_us": 2998.9,
+      "p99_us": 3998.5,
+      "fsyncs": 2000
+    }
+  },
+  "recovery": {
+    "10000": {
+      "entries": 10000,
+      "log_mb": 25.2,
+      "cpp_recover_ms": 68.85,
+      "python_rebuild_ms": 80.71,
+      "total_ms": 149.55,
+      "checkpoint_pause_ms": 113.62,
+      "checkpoint_encode_ms": 41.52,
+      "checkpoint_write_ms": 72.11
+    },
+    "50000": {
+      "entries": 50000,
+      "log_mb": 125.9,
+      "cpp_recover_ms": 333.39,
+      "python_rebuild_ms": 535.76,
+      "total_ms": 869.15,
+      "checkpoint_pause_ms": 548.07,
+      "checkpoint_encode_ms": 208.28,
+      "checkpoint_write_ms": 339.79
+    },
+    "100000": {
+      "entries": 100000,
+      "log_mb": 251.9,
+      "cpp_recover_ms": 675.75,
+      "python_rebuild_ms": 1212.56,
+      "total_ms": 1888.31,
+      "checkpoint_pause_ms": 1074.68,
+      "checkpoint_encode_ms": 430.5,
+      "checkpoint_write_ms": 644.18
+    }
+  }
+}

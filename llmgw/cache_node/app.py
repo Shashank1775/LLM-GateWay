@@ -6,6 +6,10 @@ GET  /health   used by every gateway's failure detector
 GET  /stats
 POST /admin/flush
 
+With cache_node.durability.enabled, the node replays its write-ahead log
+(durable.py) before it starts serving, so /health only turns green once the
+recovered entries are back in memory.
+
 A cache node knows nothing about the ring or the other nodes. Placement,
 replication and repair are the gateways' job, which keeps nodes simple and
 interchangeable.
@@ -13,8 +17,10 @@ interchangeable.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -26,6 +32,18 @@ from .store import Store
 def create_app(cfg: dict, node_id: str) -> FastAPI:
     ncfg = cfg["cache_node"]
     store = Store(max_entries=int(ncfg["max_entries"]))
+    journal = None
+    dcfg = ncfg.get("durability") or {}
+    if dcfg.get("enabled"):
+        from .durable import Journal
+
+        # Recover here, before the app exists: uvicorn can't accept a request
+        # until create_app returns, so nobody sees a half-loaded node.
+        journal = Journal(Path(dcfg["dir"]) / node_id, sync=dcfg.get("sync", "interval"),
+                          sync_interval_ms=dcfg.get("sync_interval_ms", 10),
+                          checkpoint_mb=dcfg.get("checkpoint_mb", 64))
+        info = journal.recover(store)
+        logging.getLogger("llmgw.cache_node").info("%s recovered %s", node_id, info)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -39,6 +57,8 @@ def create_app(cfg: dict, node_id: str) -> FastAPI:
             yield
         finally:
             task.cancel()
+            if journal is not None:
+                journal.close()  # clean shutdown (SIGTERM): checkpoint + fsync
 
     app = FastAPI(title=f"cache node {node_id}", lifespan=lifespan)
     app.state.store = store
@@ -76,11 +96,15 @@ def create_app(cfg: dict, node_id: str) -> FastAPI:
 
     @app.get("/stats")
     async def stats():
-        return JSONResponse({"node": node_id, "entries": len(store), "namespaces": len(store.exact), **store.stats})
+        durability = journal.stats() if journal is not None else {"enabled": False}
+        return JSONResponse({"node": node_id, "entries": len(store), "namespaces": len(store.exact), **store.stats,
+                             "durability": durability})
 
     @app.post("/admin/flush")
     async def flush():
         store.clear()
+        if journal is not None:
+            journal.checkpoint()  # an empty snapshot, so a restart doesn't bring the flushed entries back
         return JSONResponse({"ok": True})
 
     return app

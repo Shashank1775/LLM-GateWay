@@ -38,7 +38,7 @@ three distributed-systems problems and how each is solved:
 ```
                          clients (OpenAI SDK, curl, ...)
                                       |
-                        load balancer (NGINX, least_conn)
+          Go edge (bin/edge: same question -> same gateway)  or  NGINX (least_conn)
                  +--------------------+--------------------+
              gateway 1            gateway 2            gateway 3        stateless, identical
                  |   auth -> rate limit -> keys -> cache -> coalesce -> model
@@ -367,7 +367,7 @@ during a long Redis stall), and the cost is one duplicate call.
 
 | What fails | What happens | Client sees | Measured |
 |---|---|---|---|
-| Cache node crash | dropped from the ring; the replica serves; read repair on return | nothing | 0 errors, 108 repairs |
+| Cache node crash | dropped from the ring; the replica serves; read repair on return (or WAL replay, section 18) | nothing | 0 errors, 108 repairs |
 | Gateway crash | in-flight requests are retried on another gateway (`proxy_next_upstream non_idempotent`); its leases lapse in ≤3 s | a few requests wait up to 3 s | 0 errors, 14 retried |
 | Primary model down | circuit opens; fallback model; a half-open trial on recovery | slightly different latency | 0 errors, 131 fallback answers |
 | Redis crash | local rate limits; no coalescing | nothing | 0 errors, 494 local decisions |
@@ -413,7 +413,8 @@ during a long Redis stall), and the cost is one duplicate call.
   Kubernetes DNS or etcd.
 - Coalescing covers exact duplicates only, not simultaneous near-duplicates.
 - Rate limits count requests, not tokens.
-- Cache nodes are memory-only (no warm restart).
+- Cache nodes are memory-only by default. The optional WAL (section 18) gives
+  warm restarts, but its checkpoint pauses the node (about 1 s per 100k entries).
 
 **Next steps:**
 - an embedding service that batches requests from all gateways
@@ -475,6 +476,203 @@ benchmark:
 
 ---
 
+## 17. The Go edge
+
+**What it is.** One front-door process (`edge/`, built to `bin/edge`). Clients
+send everything to `http://127.0.0.1:8000`; the edge forwards to a gateway,
+retries on another if that gateway is dead, and streams the answer back.
+
+**Why Go.** A proxy spends nearly all its time waiting on sockets. In Go each
+connection is a plain blocking function on a goroutine (a few KB of stack),
+and the runtime multiplexes them onto epoll/kqueue, so thousands of
+concurrent streams cost little and the code reads top to bottom. `net/http`
+is production grade, and the result is one static binary with no runtime to
+install. It uses only the standard library.
+
+**Why route by question.** Coalescing has two levels (section 8): copies on the
+same gateway wait on an in-memory future; copies on *different* gateways each
+take a Redis lease or poll for the leader's result. A round-robin load balancer
+spreads 20 copies of a question over all 3 gateways, so all 3 talk to Redis.
+The edge hashes the question and sends every copy to the same gateway, so the
+whole burst is merged in that gateway's memory with one Redis lease.
+
+**How it works.**
+- *Route key:* sha256 (first 8 bytes) of the API key, the model, and each
+  message's role and lowercased, whitespace-collapsed text. String content and
+  `[{type, text}]` parts hash the same. It is deliberately only *close* to the
+  gateway's cache key: no Unicode NFKC (not in Go's standard library) and no
+  sampling params. A mismatch can't cause a wrong answer; two equal questions
+  that land on different gateways are still merged by Redis coalescing, just
+  with more round trips.
+- *Ring:* 64 virtual nodes per gateway. `Order(key)` is the owner, then every
+  other gateway clockwise. Health never rebuilds the ring; unhealthy gateways
+  are moved to the back of the order. So a dead gateway's questions go to the
+  next gateway clockwise and nobody else's move (tested: removing 1 of 3 moves
+  only its ~34% of keys).
+- *Policies:* `hash` (default; requests with nothing to hash fall back to round
+  robin), `round_robin`, `least_conn` (fewest in-flight, ties rotated).
+- *Streaming:* 32 KB reads, flushed after every read, so each SSE token leaves
+  as soon as it arrives (tested: first event through the edge in 0.3 ms while
+  the upstream was still sleeping).
+
+**Failure behavior.**
+- Retry only when a gateway gave *no* response (refused, reset, dial timeout),
+  on up to 2 other gateways. Repeating an LLM request is safe (worst case one
+  extra model call), the same trade NGINX's `proxy_next_upstream
+  non_idempotent` makes.
+- Never retry after headers reached the client. If a gateway dies mid-stream,
+  the edge resets the client connection instead of ending the response
+  cleanly, so a cut-off answer can't look complete.
+- A gateway's 5xx is passed through: all gateways share the same backends,
+  cache and Redis, so another gateway would fail the same way, and retrying
+  multiplies load on something already failing.
+- A client that hangs up cancels the gateway request (same context), and no
+  retry follows.
+- Health: `GET /health` on every gateway every 500 ms, in parallel; out after
+  2 failures in a row, back after 2 passes. A *refused connection* on a real
+  request takes a gateway out immediately (nothing is listening; the process
+  is gone).
+- All gateways failing gives `502` in the gateways' error shape
+  (`"type": "edge_error"`).
+
+**Trade-offs.**
+- One more hop. It's a loopback/LAN hop plus a JSON parse of the body.
+- Hash routing can be uneven: a single viral question all lands on one gateway.
+  That is the point for a burst of identical misses (one model call), but a
+  hot *cached* question then loads one gateway instead of three. `least_conn`
+  is the policy for that workload.
+- The edge itself is one process. In production you'd run two or more behind a
+  TCP load balancer; they need no coordination, because the ring is a pure
+  function of the gateway list.
+
+**Measured.** Not yet on this machine: the cluster needs `redis-server`, which
+wasn't installed here. `python -m bench.experiments edge` runs all three
+measurements and adds them to `results/results.md`:
+- burst through the edge: `hash` vs `round_robin` (model calls, Redis commands, p50/p99)
+- gw-2 SIGKILLed for 15 s at 30 req/s: client errors, edge retries, p99 per phase
+- latency the edge adds on 2,000 exact cache hits
+
+The expected result is fewer Redis commands with `hash` and the same model
+calls. If `hash` doesn't reduce Redis traffic, that belongs here too.
+
+---
+
+## 18. The C++ write-ahead log
+
+**What it is.** `native/walstore/walstore.cpp`, a pybind11 extension
+(`llmgw.native.walstore`) behind `cache_node.durability`. Off by default. When
+on, every successful `put` is appended to a log, and a restarted cache node
+replays it before it reports healthy, so it comes back with its entries
+instead of empty.
+
+**Why C++.** A storage engine needs exact control over the bytes on disk
+(record layout, exactly when `write(2)` and `fsync` happen, what a torn tail
+looks like) and no garbage-collector pause in the middle of an fsync or a
+recovery. The Python side hands it opaque byte strings; the GIL is released
+for all file IO and fsync. It uses only the C++ standard library, POSIX, and
+pybind11 (header-only).
+
+**Format.** Per node, `<dir>/<node id>/` holds `snapshot-<gen>.bin` (the full
+state when generation *gen* began) and `wal-<gen>.log` (puts since then). Each
+file starts with an 8-byte magic and the generation; every record is
+`[u32 length][u32 crc32][payload]`, little-endian, with a table-driven CRC32
+written in the file. A cache entry is `u32 header length + JSON {ns, k, q, g,
+exp, r} + raw float32 vector`: the vector stays binary (2 KB at 512 dims,
+not ~5 KB of JSON), and a record averages 2.6 KB.
+
+**Only puts are logged.** Replaying puts in order reproduces everything else:
+a later put for a key replaces the earlier one, evictions past `max_entries`
+happen again, and each record carries its absolute expiry, so expired entries
+are skipped at replay. `/admin/flush` writes an empty snapshot.
+
+**Durability: process crash vs power loss.** `append()` is one `write(2)`
+before it returns, so the record is in the OS page cache. If the *process*
+is killed (SIGKILL, OOM, a bug), the kernel still holds those pages and writes
+them out: **nothing is lost in any sync mode** (tested: a child appends 2,000
+records with `sync: none`, is SIGKILLed, and all 2,000 come back). The sync
+mode only matters when the *machine* loses power or the kernel crashes:
+- `always`: fsync every append (on macOS `F_FULLFSYNC`, because plain fsync
+  there stops at the drive's volatile cache).
+- `interval` (default, 10 ms): a background thread fsyncs if anything was
+  written. That's group commit: one fsync covers every append in the window.
+  It fsyncs a `dup()` of the descriptor outside the lock, so appends don't wait
+  for the disk.
+- `none`: the OS flushes when it likes.
+
+For a cache, losing the last 10 ms of entries on power loss costs a few extra
+model calls, so `interval` is the default trade.
+
+**Recovery.**
+1. Take the newest snapshot that reads back clean, or else the newest log.
+2. Read the snapshot, then that generation's log.
+3. At the first short or checksum-failed record, stop and **truncate the file
+   there**. That record is a torn write from a crash, and nothing after it can
+   be trusted. (Header and payload go out in one `write`, so a crash leaves at
+   most one partial record.)
+4. Delete older generations and `*.tmp` files.
+5. Reopen the log for appending.
+
+**Checkpoint.** When the log passes `checkpoint_mb` (64 MB), and on clean
+shutdown:
+1. Write `snapshot-<gen+1>.tmp`, fsync it, rename it to `.bin`, fsync the
+   directory.
+2. Create `wal-<gen+1>.log`.
+3. Switch appends to the new log and delete the old generation.
+
+A crash at any point recovers to either the old generation or the new
+snapshot, and both hold every entry. A half-written `.tmp` is ignored; a
+renamed `.bin` was complete before its rename; a missing new log is created
+empty. The mutex is held from start to switch, so no append can fall between
+the snapshot and the new log. The snapshot is written least-recently-used
+first, so a replay rebuilds the LRU order as of the last checkpoint.
+
+**Trade-offs.**
+- *Stale-but-real answers.* A node that comes back can serve an older answer
+  for a question that was re-answered while it was down. Both are real model
+  answers to that question, and the TTL bounds how stale it can be.
+- *LRU order is approximate.* Hits since the last checkpoint aren't logged
+  (logging reads would double the write traffic), so the restored LRU order is
+  the order as of the last checkpoint plus puts since.
+- *The checkpoint pauses the node.* It runs on the node's single event loop,
+  because the snapshot must match the store exactly. It takes about **1.1 s at
+  100k entries** (encode 0.43 s + write and fsync 0.64 s), and the node answers
+  nothing during that time. At the default 64 MB threshold that happens roughly
+  every 25k puts. The gateways' 0.5 s cache timeout sends lookups to the
+  replica meanwhile, so clients see a slower answer, not an error. Fixes, in
+  order of effort: write the snapshot from a consistent copy on a thread; fork
+  and snapshot copy-on-write as Redis does; or incremental (per-namespace)
+  checkpoints.
+- *Recovery is dominated by Python.* At 100k entries C++ reads and verifies
+  252 MB in 0.68 s (bytewise CRC ~370 MB/s; slicing-by-8 would be ~4x faster),
+  but the Python rebuild (JSON decode, dicts, FAISS inserts) takes 1.2 s.
+  Batch-adding vectors per namespace is the next speedup.
+
+**Measured** (`results/wal.json`, this Mac, 2.6 KB records):
+
+| sync mode | appends per s | p99 append | fsyncs |
+|---|---|---|---|
+| none | 115,285 | 12.5 us | 0 of 20,000 |
+| interval (10 ms) | 89,538 | 12.8 us | 13 of 20,000 |
+| always (F_FULLFSYNC) | 341 | 4.0 ms | 2,000 of 2,000 |
+
+| entries | on disk | C++ read + verify | Python rebuild | checkpoint pause |
+|---|---|---|---|---|
+| 10,000 | 25 MB | 69 ms | 81 ms | 114 ms |
+| 50,000 | 126 MB | 333 ms | 536 ms | 548 ms |
+| 100,000 | 252 MB | 676 ms | 1,213 ms | 1,075 ms |
+
+`always` is ~260x slower than `interval` for no gain against process crashes;
+that's the clearest reason the default is `interval`.
+
+The restart drill (`python -m bench.experiments wal_drill`, cache-b SIGKILLed
+at 15 s, restarted at 30 s, durability off vs on) needs the full cluster and
+hasn't been run on this machine yet. It writes
+`results/timeline_cache_crash_wal.json` and a results.md section: read repairs
+after the restart, share served from cache at 30–45 s, and how many entries
+cache-b recovered and how fast.
+
+---
+
 ## Glossary
 
 - **Stateless service:** keeps nothing between requests; any instance can serve any request.
@@ -491,3 +689,7 @@ benchmark:
 - **Cosine similarity:** how closely two vectors point the same way (1.0 = identical direction).
 - **Precision / recall:** of the hits we served, how many were right / of the hits we could have served, how many we caught.
 - **p50 / p99:** the latency that 50% / 99% of requests beat.
+- **Write-ahead log (WAL):** an append-only file of changes, written before they're relied on, replayed after a crash.
+- **Torn write:** a record only partly on disk because the crash came mid-write; detected by length and checksum.
+- **Group commit:** one fsync covering many appends, trading a few ms of power-loss exposure for throughput.
+- **Snapshot / checkpoint:** the full state written once, so recovery replays a snapshot plus a short log instead of all history.

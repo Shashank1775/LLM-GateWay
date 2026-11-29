@@ -36,6 +36,16 @@ gateway:
     enabled: true
     lease_ms: 3000   # renewed by the leader every lease/3 while it works
 
+cache_node:
+  # Off so the published results stay reproducible. Turn on for warm restarts
+  # (needs: python scripts/build_native.py walstore).
+  durability:
+    enabled: false
+    dir: .cluster/data
+    sync: interval
+    sync_interval_ms: 10
+    checkpoint_mb: 64
+
 mock_backend:
   base_latency_ms: 300
   per_token_ms: 8
